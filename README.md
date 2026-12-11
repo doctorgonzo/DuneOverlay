@@ -130,3 +130,7 @@ DUNE_OVERLAY_PROFILE=dev npm start
 The map data and content belong to [method.gg](https://www.method.gg) and [dune.gaming.tools](https://dune.gaming.tools). This app only displays their public pages in a window, for personal use. Please support those sites. method.gg detects the ad blocker; press Ctrl+Option+A to turn blocking off for them.
 
 This is an unofficial fan project. It isn't affiliated with or endorsed by Funcom, NVIDIA, method.gg or dune.gaming.tools. *Dune: Awakening* and *GeForce NOW* are trademarks of their respective owners.
+
+## License
+
+[MIT](LICENSE) © 2026 Nick. The license covers this app's code only, not the map sites' content shown inside it.

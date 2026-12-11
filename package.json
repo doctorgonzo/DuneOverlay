@@ -2,6 +2,7 @@
   "name": "dune-overlay",
   "version": "0.1.0",
   "description": "Always-on-top Deep Desert map overlay for GeForce Now on macOS",
+  "license": "MIT",
   "main": "main.js",
   "private": true,
   "scripts": {
