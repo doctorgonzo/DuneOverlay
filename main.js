@@ -2,6 +2,8 @@
 // the method.gg Deep Desert map over a fullscreen GeForce Now stream.
 const { app, BrowserWindow, clipboard, globalShortcut, ipcMain, session, shell, screen } = require('electron');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
+const os = require('os');
 const locate = require('./locate');
 const { ElectronBlocker } = require('@ghostery/adblocker-electron');
 const fs = require('fs');
@@ -672,7 +674,8 @@ function updateStatus() {
 }
 
 // ---------- auto-locate: read your sector off the in-game map (see locate.js) ----------
-// With the in-game map open, press ⌘⌃⇧3 (macOS's "copy the screen to the clipboard" shortcut).
+// With the in-game map open, take a screenshot: ⌘⇧3 saves one per display to the screenshot folder,
+// which the overlay watches (below). A screenshot copied to the clipboard (⌘⌃⇧3, ⌘⌃⇧4) works too.
 // The overlay sees the new screenshot on the clipboard, reads "Sector A-5" from the map's MAP AREA
 // panel and highlights that sector on the method.gg map. ⌃⌥P does the same on demand.
 //
@@ -710,8 +713,19 @@ function newClipboardShot() {
   const png = img.toPNG();
   const hash = crypto.createHash('sha1').update(png).digest('hex');
   if (hash === lastShotHash) return null;
-  return { png, hash };
+  return { png, hash, size: img.getSize() };
 }
+
+// Is this image a ⌘⌃⇧3 shot of the main display while there are others? That shortcut only copies
+// the main display, so a game on another display isn't in it.
+function mainDisplayOnlyShot(size) {
+  const displays = screen.getAllDisplays();
+  if (displays.length < 2) return false;
+  const main = screen.getPrimaryDisplay();
+  return Math.abs(size.width - main.bounds.width * main.scaleFactor) <= 2
+    && Math.abs(size.height - main.bounds.height * main.scaleFactor) <= 2;
+}
+const OTHER_DISPLAY_HINT = '⌘⌃⇧3 only copies your main display. Press ⌘⇧3 instead: it saves every display, and the overlay picks out the game.';
 
 // auto: started by the clipboard watcher. Stays quiet unless it finds a sector, since the image
 // may be anything you copied.
@@ -725,7 +739,9 @@ async function locateNow({ auto = false } = {}) {
   // Without a new screenshot, capture the screen ourselves, but only if macOS says we may:
   // otherwise every press would bring up permission prompts.
   if (!shot && (auto || locate.screenPermission() !== 'granted')) {
-    if (!auto) toast('Open the in-game map and press ⌘⌃⇧3 (copies the screen). The overlay picks it up from there.', 7000);
+    if (!auto) {
+      toast('Open the in-game map and press ⌘⇧3. The overlay picks the screenshot up from there.', 8000);
+    }
     return;
   }
   locating = true;
@@ -734,23 +750,111 @@ async function locateNow({ auto = false } = {}) {
     if (shot) lastShotHash = shot.hash;
     const { found, lines } = await locate.locateSector(ocrPath(), locateDir(), shot && shot.png);
     if (!found) {
-      if (!auto) {
+      if (shot && mainDisplayOnlyShot(shot.size)) toast(OTHER_DISPLAY_HINT, 9000); // most likely meant for us, even if auto
+      else if (!auto) {
         toast(lines.length
-          ? 'No "Sector" name in the screenshot. Open the in-game map (M), press ⌘⌃⇧3, and it updates. ⌃⌥⇧K shows what it read.'
-          : 'The screenshot came back blank. Open the in-game map and press ⌘⌃⇧3.', 8000);
+          ? 'No "Sector" name in the screenshot. Open the in-game map (M) and take the screenshot again. ⌃⌥⇧K shows what it read.'
+          : 'The screenshot came back blank. Open the in-game map and take it again.', 8000);
       }
       return;
     }
-    console.log(`[locate] ${found.sector} from the ${found.source}${shot ? ' (clipboard)' : ''}`);
     // It was a map screenshot: take it off the clipboard, so the next ⌘⌃⇧3 shows up as new.
     if (shot && clipboardHasImage()) clipboard.clear();
-    lastFix = { sector: found.sector, row: found.row, col: found.col };
-    play('snap');
-    toast(`You're in ${found.sector}${found.source === 'map label' ? ' (from a map label, check it)' : ''}`, 5000);
-    showPlayer(true);
+    applyFound(found, shot ? 'clipboard' : 'own capture');
   } catch (e) {
     console.warn(`[locate] failed: ${e.message}`);
     if (!auto) toast(`Locate failed: ${e.message}`, 8000);
+  } finally {
+    clearTimeout(slow);
+    locating = false;
+  }
+}
+
+function applyFound(found, via) {
+  console.log(`[locate] ${found.sector} from the ${found.source} (${via})`);
+  lastFix = { sector: found.sector, row: found.row, col: found.col };
+  play('snap');
+  toast(`You're in ${found.sector}${found.source === 'map label' ? ' (from a map label, check it)' : ''}`, 5000);
+  showPlayer(true);
+}
+
+// ---------- screenshot folder: ⌘⇧3 saves one file per display, wherever the game is ----------
+// The overlay watches the folder macOS saves screenshots to. When new ones arrive (a ⌘⇧3 with two
+// displays gives two files at once), it reads them; if one shows the in-game map, it uses that
+// and moves that whole batch to the Trash, so locating doesn't litter the folder. Screenshots
+// without a sector are left alone.
+const SHOT_EXT = /\.(png|jpe?g|heic|tiff?)$/i;
+let shotDir = null;
+let shotWatcher = null;
+let shotBatch = new Set();
+let shotTimer = null;
+let shotDirWarned = false;
+
+function screenshotDir() {
+  return new Promise((resolve) => {
+    execFile('/usr/bin/defaults', ['read', 'com.apple.screencapture', 'location'], (err, out) => {
+      const dir = !err && out.trim() ? out.trim().replace(/^~(?=$|\/)/, os.homedir()) : path.join(os.homedir(), 'Desktop');
+      resolve(dir);
+    });
+  });
+}
+
+async function watchScreenshots() {
+  const dir = await screenshotDir();
+  if (dir === shotDir && shotWatcher) return;
+  if (shotWatcher) shotWatcher.close();
+  shotWatcher = null;
+  shotDir = dir;
+  try {
+    fs.readdirSync(dir); // the first touch makes macOS ask for access to Desktop / Documents / Downloads
+    shotWatcher = fs.watch(dir, (_ev, name) => {
+      if (!name || name.startsWith('.') || !SHOT_EXT.test(name)) return; // macOS writes .Screenshot… first, then renames
+      shotBatch.add(path.join(dir, name));
+      clearTimeout(shotTimer);
+      shotTimer = setTimeout(readScreenshotBatch, 900); // let every display's file land
+    });
+    shotWatcher.on('error', (e) => console.warn(`[locate] screenshot folder watch: ${e.message}`));
+    console.log(`[locate] watching ${dir} for screenshots`);
+  } catch (e) {
+    console.warn(`[locate] can't read the screenshot folder ${dir}: ${e.message}`);
+    if (!shotDirWarned) {
+      shotDirWarned = true;
+      toast(`Auto-locate can't read your screenshot folder (${path.basename(dir)}). Allow access when macOS asks, or press ⌘⇧5 › Options and save screenshots to another folder.`, 12000);
+    }
+  }
+}
+
+async function readScreenshotBatch() {
+  const batch = [...shotBatch];
+  shotBatch = new Set();
+  const now = Date.now();
+  const fresh = batch.filter((f) => {
+    try {
+      const st = fs.statSync(f);
+      return st.isFile() && now - st.birthtimeMs < 20000; // just taken, not an old file renamed or moved in
+    } catch {
+      return false;
+    }
+  });
+  if (!fresh.length || !fs.existsSync(ocrPath())) return;
+  if (locating) {
+    fresh.forEach((f) => shotBatch.add(f)); // busy: try again in a moment
+    shotTimer = setTimeout(readScreenshotBatch, 1000);
+    return;
+  }
+  locating = true;
+  const slow = setTimeout(() => toast('Reading the map… (the first time after login takes up to 30 s)', 30000), 1500);
+  try {
+    for (const file of fresh) {
+      const { found } = await locate.locateSector(ocrPath(), locateDir(), fs.readFileSync(file));
+      if (!found) continue;
+      for (const f of fresh) await shell.trashItem(f).catch((e) => console.warn(`[locate] couldn't trash ${f}: ${e.message}`));
+      applyFound(found, `screenshot ${path.basename(file)}`);
+      return;
+    }
+    console.log(`[locate] ${fresh.length} new screenshot(s), no sector in them`);
+  } catch (e) {
+    console.warn(`[locate] reading screenshots failed: ${e.message}`);
   } finally {
     clearTimeout(slow);
     locating = false;
@@ -989,6 +1093,8 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     registerHotkeys();
     watchClipboard();
+    watchScreenshots();
+    setInterval(watchScreenshots, 60000); // follow a change of screenshot folder
     for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(ev, reanchor);
     console.log('Dune overlay running. Ctrl+Option+M show/hide, Ctrl+Option+C click-through, Ctrl+Option+Q quit.');
   });
