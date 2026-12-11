@@ -6,9 +6,10 @@
   "main": "main.js",
   "private": true,
   "scripts": {
-    "start": "electron .",
-    "package": "electron-packager . \"Dune Overlay\" --platform=darwin --arch=arm64 --icon=build/icon.icns --app-bundle-id=local.dune-overlay --out=dist --overwrite --ignore=^/dist --ignore=^/build --ignore=^/start.sh --ignore=^/README.md --ignore=^/install-app.sh",
-    "install-app": "npm run package && ./install-app.sh"
+    "start": "npm run build-ocr && electron .",
+    "package": "npm run build-ocr && electron-packager . \"Dune Overlay\" --platform=darwin --arch=arm64 --icon=build/icon.icns --app-bundle-id=local.dune-overlay --out=dist --overwrite --ignore=^/dist --ignore=^/build --ignore=^/start.sh --ignore=^/README.md --ignore=^/install-app.sh --ignore=^/native --extra-resource=native/ocr",
+    "install-app": "npm run package && ./install-app.sh",
+    "build-ocr": "swiftc -O native/ocr.swift -o native/ocr"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",

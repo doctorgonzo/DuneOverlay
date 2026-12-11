@@ -1,6 +1,7 @@
 // Dune Deep Desert map overlay: a floating, always-on-top window that shows
 // the method.gg Deep Desert map over a fullscreen GeForce Now stream.
 const { app, BrowserWindow, globalShortcut, ipcMain, session, shell, screen } = require('electron');
+const locate = require('./locate');
 const { ElectronBlocker } = require('@ghostery/adblocker-electron');
 const fs = require('fs');
 const path = require('path');
@@ -39,6 +40,10 @@ if (process.env.DUNE_OVERLAY_PROFILE) {
 
 // Let the hidden sound window play audio without a user gesture.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Auto-locate captures the screen with desktopCapturer. With these on, recent macOS routes that
+// through the system screen-sharing picker, which never appears for a Dock-less panel app, so the
+// capture would wait forever. Off, it uses the plain Screen Recording permission.
+app.commandLine.appendSwitch('disable-features', 'ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma');
 
 // ---------- persisted settings ----------
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
@@ -448,6 +453,25 @@ const BASE_CSS = `
   }
   #dune-overlay-bar button.dob-swap:hover { background: #e8c27a; color: #1a140c; }
   body { padding-top: 22px !important; }
+  #dune-overlay-toast {
+    position: fixed; top: 26px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
+    max-width: calc(100% - 16px); box-sizing: border-box; padding: 4px 10px; border-radius: 4px;
+    background: rgba(20, 16, 10, 0.92); color: #e8c27a; border: 1px solid rgba(232, 194, 122, 0.5);
+    font: 11px/1.35 -apple-system, sans-serif; text-align: center; pointer-events: none;
+    transition: opacity 0.3s; opacity: 0;
+  }
+  #dune-overlay-toast.show { opacity: 1; }
+  /* "You are here" dot from auto-locate. Lives inside the map cell, so it scales with Fit map. */
+  .dune-player-cell { outline: 2px solid rgba(80, 255, 120, 0.85) !important; outline-offset: -2px; position: relative; }
+  .dune-player-dot {
+    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; z-index: 50;
+    background: #3dff6e; border: 2px solid #0b2a14; box-shadow: 0 0 0 3px rgba(61, 255, 110, 0.35);
+    pointer-events: none; animation: dune-pulse 1.6s ease-out infinite;
+  }
+  @keyframes dune-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(61, 255, 110, 0.7); }
+    100% { box-shadow: 0 0 0 14px rgba(61, 255, 110, 0); }
+  }
   /* The site's own background, on a layer inside <body> so it fades with the map (see __duneFade). */
   body::before {
     content: '' !important; position: fixed !important; inset: 0 !important; z-index: -1 !important;
@@ -608,6 +632,7 @@ async function applyPageTweaks() {
     await wc.mainFrame.executeJavaScript(FIT_JS);
     applyFit();
     updateStatus();
+    showPlayer(); // a reload or map switch drops the dot; put it back
   } catch (e) {
     console.error('Page tweak failed:', e && e.message ? e.message : e);
   }
@@ -645,8 +670,96 @@ function updateStatus() {
     .catch(() => {});
 }
 
+// ---------- auto-locate: read your sector off the in-game map (see locate.js) ----------
+// Open the in-game map and press Ctrl+Option+P: the overlay reads "Sector A-5" from the map's
+// MAP AREA panel and highlights that sector on the method.gg map.
+const locateDir = () => path.join(app.getPath('userData'), 'locate');
+// The Vision text-recognition helper: bundled next to the app's resources, or built in native/ when run from source.
+const ocrPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'ocr') : path.join(__dirname, 'native', 'ocr'));
+let lastFix = null; // { sector, row, col } of the last located sector
+let locating = false;
+
+function toast(text, ms = 4000) {
+  if (!win || win.isDestroyed()) return;
+  console.log(`[locate] ${text}`);
+  win.webContents.mainFrame
+    .executeJavaScript(`(() => {
+      let t = document.getElementById('dune-overlay-toast');
+      if (!t) { t = document.createElement('div'); t.id = 'dune-overlay-toast'; document.documentElement.appendChild(t); }
+      t.textContent = ${JSON.stringify(text)};
+      t.classList.add('show');
+      clearTimeout(window.__duneToastTimer);
+      window.__duneToastTimer = setTimeout(() => t.classList.remove('show'), ${ms});
+    })();`)
+    .catch(() => {});
+}
+
+async function locateNow() {
+  if (locating) return;
+  if (!fs.existsSync(ocrPath())) {
+    toast('The text-recognition helper is missing. Rebuild with npm run install-app.', 7000);
+    return;
+  }
+  locating = true;
+  const slow = setTimeout(() => toast('Reading the map… (the first time after login takes up to 30 s)', 30000), 1500);
+  try {
+    const { found, lines } = await locate.locateSector(ocrPath(), locateDir());
+    if (!found) {
+      toast(lines.length
+        ? 'No "Sector" name on screen. Open the in-game map (M) and try again. ⌃⌥⇧K shows what it read.'
+        : 'The capture came back blank. Check Screen Recording for Dune Overlay in System Settings, then quit and reopen it.', 8000);
+      return;
+    }
+    console.log(`[locate] ${found.sector} from the ${found.source}`);
+    lastFix = { sector: found.sector, row: found.row, col: found.col };
+    play('snap');
+    toast(`You're in ${found.sector}${found.source === 'map label' ? ' (from a map label, check it)' : ''}`, 5000);
+    showPlayer(true);
+  } catch (e) {
+    const st = locate.screenPermission();
+    console.warn(`[locate] failed, Screen Recording status ${st}: ${e.message}`);
+    if (st === 'denied' || st === 'restricted') {
+      // macOS's status can say "denied" while the switch is on (it may belong to an older build),
+      // so this is only checked after a capture actually failed.
+      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+      toast('macOS is blocking Screen Recording. In the list that just opened, remove Dune Overlay with –, add it back, then quit and reopen the overlay.', 10000);
+    } else {
+      toast(`Locate failed: ${e.message}`, 8000);
+    }
+  } finally {
+    clearTimeout(slow);
+    locating = false;
+  }
+}
+
+// Highlight the located sector on the method.gg map. Other map sources just get the toast.
+function showPlayer(scroll = false, tries = 0) {
+  if (!lastFix || !win || win.isDestroyed() || currentMap().id !== 'method') return;
+  const f = lastFix;
+  win.webContents.mainFrame
+    .executeJavaScript(`(() => {
+      document.querySelectorAll('.dune-player-dot').forEach((e) => e.remove());
+      document.querySelectorAll('.dune-player-cell').forEach((e) => e.classList.remove('dune-player-cell'));
+      const cell = document.querySelector('[data-main-cell="${f.row}:${f.col}"]');
+      if (!cell) return false;
+      cell.classList.add('dune-player-cell');
+      const dot = document.createElement('div');
+      dot.className = 'dune-player-dot'; // centre of the sector: the panel only names the sector
+      dot.style.left = dot.style.top = '50%';
+      cell.appendChild(dot);
+      if (${scroll} && !document.documentElement.classList.contains('dune-fit-scale')) {
+        cell.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+      }
+      return true;
+    })();`)
+    .then((ok) => {
+      if (!ok && tries < 10) setTimeout(() => showPlayer(scroll, tries + 1), 1000); // map not rendered yet
+    })
+    .catch(() => {});
+}
+
 // ---------- hotkeys ----------
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clamp =(v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // Map opacity: 1%–100%, stored to 0.1%. The slider maps its position on a square curve.
 const OPACITY_MIN = 0.01;
@@ -723,6 +836,14 @@ const hotkeys = {
     saveSettings();
     applyAdblock();
     win.webContents.reload();
+  },
+
+  // Auto-locate (see locate.js): read your sector off the open in-game map.
+  'Control+Alt+P': () => locateNow(),
+  // Open the folder with the last capture and the text read from it.
+  'Control+Alt+Shift+K': () => {
+    fs.mkdirSync(locateDir(), { recursive: true });
+    shell.openPath(locateDir());
   },
 
   'Control+Alt+Q': () => quitWithSound(),
