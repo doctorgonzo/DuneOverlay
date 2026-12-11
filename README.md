@@ -93,7 +93,7 @@ All hotkeys are **Ctrl + Option + …**
 | A | Ad blocking on/off |
 | N | Sound effects on/off |
 | R | Reload the map (after the weekly reset) |
-| P | Auto-locate: read your sector off the open in-game map |
+| P | Auto-locate from the clipboard screenshot (⌘⌃⇧3 with the in-game map open does it automatically) |
 | Shift + K | Open the folder with the last auto-locate capture |
 | Q | Quit |
 
@@ -101,12 +101,15 @@ If a hotkey does nothing, another app may already be using that shortcut. Runnin
 
 ### Auto-locate (experimental)
 
-The overlay can't read your position from the game, but it can read your screen. Open the in-game map (M) and press **Ctrl+Option+P**. The overlay reads your sector from the map's **MAP AREA** panel ("Sector A-5") with macOS's built-in text recognition, then outlines that sector on the method.gg map. On dune.gaming.tools it just tells you the sector. Nothing needs setting up.
+The overlay can't read your position from the game, but it can read a screenshot of it. Open the in-game map (M) and press **⌘⌃⇧3**, macOS's own shortcut for copying the screen to the clipboard. The overlay notices the new screenshot, reads your sector from the map's **MAP AREA** panel ("Sector A-5") with macOS's built-in text recognition, and outlines that sector on the method.gg map. On dune.gaming.tools it just tells you the sector.
 
-- The first capture makes macOS ask for **Screen Recording** permission for Dune Overlay. Allow it, then quit and reopen the overlay.
+- **No Screen Recording permission needed:** macOS's screenshot tool does the capturing. The overlay only reads the clipboard.
+- After a successful read the overlay clears the screenshot off the clipboard, so the next ⌘⌃⇧3 counts as new. Other images you copy are read once and left alone.
+- **Ctrl+Option+P** reads the clipboard on demand.
 - The first read after logging in to your Mac can take up to 30 seconds while macOS loads its text recognition. After that it takes well under a second.
 - It finds your sector, not your exact spot within it: the panel only gives the sector.
-- If it gets something wrong, **Ctrl+Option+Shift+K** opens `last-capture.png` and `last-text.txt` (everything it read from the screen).
+- If it gets something wrong, **Ctrl+Option+Shift+K** opens `last-capture.png` and `last-text.txt` (everything it read).
+- You can give "Copy picture of the screen to the clipboard" a different shortcut in System Settings › Keyboard › Keyboard Shortcuts › Screenshots.
 
 ### Settings
 
@@ -119,8 +122,8 @@ Settings are saved to `~/Library/Application Support/Dune Overlay/settings.json`
 - **Custom dragging:** the bar reports pointer down/up, and the main process follows the cursor. This makes the live magnet possible, and it lets double-clicks reach the page, which a native drag region would swallow.
 - **Fit map** (`page/fit.js`) isolates method.gg's map grid and scales it with a CSS transform. The layout is unchanged, so the map renders identically and stays interactive.
 - **Sounds** are synthesized in `sound.html`, a hidden window, so they aren't cut off when the map page navigates or the app quits.
-- **Auto-locate** (`locate.js`) captures the screen and runs `native/ocr`, a small Swift program that uses macOS's Vision text recognition. `npm run package` compiles it and bundles it into the app.
-- **Signing:** `build/make-signing-cert.sh` creates a local code-signing certificate once; `install-app` signs with it so macOS keeps the Screen Recording permission across rebuilds. Without it the app is ad-hoc signed and the permission has to be granted again after every install.
+- **Auto-locate** (`locate.js`) takes the screenshot from the clipboard and runs `native/ocr`, a small Swift program that uses macOS's Vision text recognition. `npm run package` compiles it and bundles it into the app.
+- **Signing:** `build/make-signing-cert.sh` creates a local code-signing certificate once; `install-app` signs with it so macOS keeps recognising it as the same app across rebuilds. Without it the app is ad-hoc signed and any permissions have to be granted again after every install.
 - **The icon** is drawn in code: `swift build/make-icon.swift build/icon.png`.
 
 ### Development
@@ -133,7 +136,7 @@ DUNE_OVERLAY_PROFILE=dev npm start
 
 ## Limitations
 
-- **The map doesn't follow your player live.** GeForce NOW gives no access to the game's memory or telemetry. Auto-locate (Ctrl+Option+P) reads your sector off the in-game map when you ask, from what's on screen.
+- **The map doesn't follow your player live.** GeForce NOW gives no access to the game's memory or telemetry. Auto-locate reads your sector off a screenshot of the in-game map (⌘⌃⇧3) when you take one.
 - **The maps are only as current as their sources.** The Deep Desert changes with each weekly reset; reload after the reset (Ctrl+Option+R).
 - **Fit map depends on method.gg's page structure,** so it may need updating if the site's layout changes.
 - **macOS only.** The window-level tricks (panel above fullscreen apps, Dock behavior) are macOS-specific.

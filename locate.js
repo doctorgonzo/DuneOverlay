@@ -1,8 +1,12 @@
 // Auto-locate: read which sector you're in off the in-game map.
 //
 // GeForce NOW only sends us video, so there's no position data to read. But with the in-game map
-// open, its MAP AREA panel names your sector ("Sector A-5"). We capture the screen, run macOS's
+// open, its MAP AREA panel names your sector ("Sector A-5"). We take a screenshot, run macOS's
 // Vision text recognition on it (native/ocr, a tiny Swift helper) and pick that name out.
+//
+// The screenshot normally comes from the clipboard: macOS's own ⌘⌃⇧3 shortcut copies the screen
+// there, which needs no Screen Recording permission for this app. Capturing the screen ourselves
+// (captureScreen) is only a fallback, because macOS can refuse it even with the permission switched on.
 //
 // Everything here runs on the Mac's own screen image; nothing touches the game or the stream.
 const { desktopCapturer, screen, systemPreferences } = require('electron');
@@ -99,12 +103,14 @@ function findSector(lines) {
   return { ...best, source: 'map label' };
 }
 
-// Capture, read, find. Keeps the capture and what was read in `debugDir` for troubleshooting.
-async function locateSector(ocrPath, debugDir) {
+// Read and find, from a screenshot (PNG bytes) when given one, otherwise from a capture of our own.
+// Keeps the image and what was read in `debugDir` for troubleshooting.
+async function locateSector(ocrPath, debugDir, png = null) {
   await fs.promises.mkdir(debugDir, { recursive: true });
   const file = path.join(debugDir, 'last-capture.png');
   const t0 = Date.now();
-  await captureScreen(file);
+  if (png) await fs.promises.writeFile(file, png);
+  else await captureScreen(file);
   const t1 = Date.now();
   const lines = await readText(ocrPath, file);
   const t2 = Date.now();

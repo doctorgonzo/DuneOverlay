@@ -1,6 +1,7 @@
 // Dune Deep Desert map overlay: a floating, always-on-top window that shows
 // the method.gg Deep Desert map over a fullscreen GeForce Now stream.
-const { app, BrowserWindow, globalShortcut, ipcMain, session, shell, screen } = require('electron');
+const { app, BrowserWindow, clipboard, globalShortcut, ipcMain, session, shell, screen } = require('electron');
+const crypto = require('crypto');
 const locate = require('./locate');
 const { ElectronBlocker } = require('@ghostery/adblocker-electron');
 const fs = require('fs');
@@ -671,13 +672,18 @@ function updateStatus() {
 }
 
 // ---------- auto-locate: read your sector off the in-game map (see locate.js) ----------
-// Open the in-game map and press Ctrl+Option+P: the overlay reads "Sector A-5" from the map's
-// MAP AREA panel and highlights that sector on the method.gg map.
+// With the in-game map open, press ⌘⌃⇧3 (macOS's "copy the screen to the clipboard" shortcut).
+// The overlay sees the new screenshot on the clipboard, reads "Sector A-5" from the map's MAP AREA
+// panel and highlights that sector on the method.gg map. ⌃⌥P does the same on demand.
+//
+// Going through the clipboard means macOS's own screenshot tool does the capturing, so this app
+// needs no Screen Recording permission (which macOS kept refusing even with the switch on).
 const locateDir = () => path.join(app.getPath('userData'), 'locate');
 // The Vision text-recognition helper: bundled next to the app's resources, or built in native/ when run from source.
 const ocrPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'ocr') : path.join(__dirname, 'native', 'ocr'));
 let lastFix = null; // { sector, row, col } of the last located sector
 let locating = false;
+let lastShotHash = null; // the last clipboard image we read, so it isn't read twice
 
 function toast(text, ms = 4000) {
   if (!win || win.isDestroyed()) return;
@@ -694,42 +700,72 @@ function toast(text, ms = 4000) {
     .catch(() => {});
 }
 
-async function locateNow() {
+const clipboardHasImage = () => clipboard.availableFormats().some((f) => f.startsWith('image/'));
+
+// A clipboard image we haven't read yet, as PNG bytes, or null.
+function newClipboardShot() {
+  if (!clipboardHasImage()) return null;
+  const img = clipboard.readImage();
+  if (img.isEmpty()) return null;
+  const png = img.toPNG();
+  const hash = crypto.createHash('sha1').update(png).digest('hex');
+  if (hash === lastShotHash) return null;
+  return { png, hash };
+}
+
+// auto: started by the clipboard watcher. Stays quiet unless it finds a sector, since the image
+// may be anything you copied.
+async function locateNow({ auto = false } = {}) {
   if (locating) return;
   if (!fs.existsSync(ocrPath())) {
-    toast('The text-recognition helper is missing. Rebuild with npm run install-app.', 7000);
+    if (!auto) toast('The text-recognition helper is missing. Rebuild with npm run install-app.', 7000);
+    return;
+  }
+  const shot = newClipboardShot();
+  // Without a new screenshot, capture the screen ourselves, but only if macOS says we may:
+  // otherwise every press would bring up permission prompts.
+  if (!shot && (auto || locate.screenPermission() !== 'granted')) {
+    if (!auto) toast('Open the in-game map and press ⌘⌃⇧3 (copies the screen). The overlay picks it up from there.', 7000);
     return;
   }
   locating = true;
   const slow = setTimeout(() => toast('Reading the map… (the first time after login takes up to 30 s)', 30000), 1500);
   try {
-    const { found, lines } = await locate.locateSector(ocrPath(), locateDir());
+    if (shot) lastShotHash = shot.hash;
+    const { found, lines } = await locate.locateSector(ocrPath(), locateDir(), shot && shot.png);
     if (!found) {
-      toast(lines.length
-        ? 'No "Sector" name on screen. Open the in-game map (M) and try again. ⌃⌥⇧K shows what it read.'
-        : 'The capture came back blank. Check Screen Recording for Dune Overlay in System Settings, then quit and reopen it.', 8000);
+      if (!auto) {
+        toast(lines.length
+          ? 'No "Sector" name in the screenshot. Open the in-game map (M), press ⌘⌃⇧3, and it updates. ⌃⌥⇧K shows what it read.'
+          : 'The screenshot came back blank. Open the in-game map and press ⌘⌃⇧3.', 8000);
+      }
       return;
     }
-    console.log(`[locate] ${found.sector} from the ${found.source}`);
+    console.log(`[locate] ${found.sector} from the ${found.source}${shot ? ' (clipboard)' : ''}`);
+    // It was a map screenshot: take it off the clipboard, so the next ⌘⌃⇧3 shows up as new.
+    if (shot && clipboardHasImage()) clipboard.clear();
     lastFix = { sector: found.sector, row: found.row, col: found.col };
     play('snap');
     toast(`You're in ${found.sector}${found.source === 'map label' ? ' (from a map label, check it)' : ''}`, 5000);
     showPlayer(true);
   } catch (e) {
-    const st = locate.screenPermission();
-    console.warn(`[locate] failed, Screen Recording status ${st}: ${e.message}`);
-    if (st === 'denied' || st === 'restricted') {
-      // macOS's status can say "denied" while the switch is on (it may belong to an older build),
-      // so this is only checked after a capture actually failed.
-      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
-      toast('macOS is blocking Screen Recording. In the list that just opened, remove Dune Overlay with –, add it back, then quit and reopen the overlay.', 10000);
-    } else {
-      toast(`Locate failed: ${e.message}`, 8000);
-    }
+    console.warn(`[locate] failed: ${e.message}`);
+    if (!auto) toast(`Locate failed: ${e.message}`, 8000);
   } finally {
     clearTimeout(slow);
     locating = false;
   }
+}
+
+// Watch for a new image on the clipboard. Only the list of formats is checked each second (cheap);
+// the image itself is read once, when one appears.
+function watchClipboard() {
+  let had = clipboardHasImage();
+  setInterval(() => {
+    const has = clipboardHasImage();
+    if (has && !had) locateNow({ auto: true });
+    had = has;
+  }, 1000);
 }
 
 // Highlight the located sector on the method.gg map. Other map sources just get the toast.
@@ -952,6 +988,7 @@ if (!app.requestSingleInstanceLock()) {
     createSoundWindow();
     createWindow();
     registerHotkeys();
+    watchClipboard();
     for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(ev, reanchor);
     console.log('Dune overlay running. Ctrl+Option+M show/hide, Ctrl+Option+C click-through, Ctrl+Option+Q quit.');
   });
