@@ -1,0 +1,20 @@
+{
+  "name": "dune-overlay",
+  "version": "0.1.0",
+  "description": "Always-on-top Deep Desert map overlay for GeForce Now on macOS",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "package": "electron-packager . \"Dune Overlay\" --platform=darwin --arch=arm64 --icon=build/icon.icns --app-bundle-id=local.dune-overlay --out=dist --overwrite --ignore=^/dist --ignore=^/build --ignore=^/start.sh --ignore=^/README.md --ignore=^/install-app.sh",
+    "install-app": "npm run package && ./install-app.sh"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^39.0.0"
+  },
+  "productName": "Dune Overlay",
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3"
+  }
+}

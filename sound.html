@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Dune Overlay sounds</title>
+</head>
+<body>
+<script>
+// Subtle UI sounds, synthesized with Web Audio (no audio files).
+// Runs in a hidden window so sounds aren't cut off by the map page navigating or the app quitting.
+const ctx = new AudioContext();
+const master = ctx.createGain();
+master.gain.value = 0.5;
+
+// Soft low-pass on everything so nothing sounds sharp or "digital".
+const soften = ctx.createBiquadFilter();
+soften.type = 'lowpass';
+soften.frequency.value = 3200;
+master.connect(soften).connect(ctx.destination);
+
+window.setVolume = (v) => { master.gain.value = Math.max(0, Math.min(1, Number(v) || 0)); };
+
+// A short enveloped tone. Gains are kept tiny: these should be felt more than heard.
+function tone(freq, start, dur, { gain = 0.05, type = 'sine', glideTo = null } = {}) {
+  const t0 = ctx.currentTime + start;
+  const osc = ctx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+  if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, t0 + dur);
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0001, t0);
+  env.gain.exponentialRampToValueAtTime(gain, t0 + 0.015);
+  env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(env).connect(master);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
+}
+
+// Band-passed noise sweep: a soft, sand-like swish.
+let noiseBuffer = null;
+function swish(start, dur, fromHz, toHz, gain = 0.06) {
+  if (!noiseBuffer) {
+    noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const data = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  const t0 = ctx.currentTime + start;
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer;
+  const band = ctx.createBiquadFilter();
+  band.type = 'bandpass';
+  band.Q.value = 1.4;
+  band.frequency.setValueAtTime(fromHz, t0);
+  band.frequency.exponentialRampToValueAtTime(toHz, t0 + dur);
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0001, t0);
+  env.gain.exponentialRampToValueAtTime(gain, t0 + dur * 0.35);
+  env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(band).connect(env).connect(master);
+  src.start(t0);
+  src.stop(t0 + dur + 0.05);
+}
+
+const SOUNDS = {
+  // Two soft notes rising (D5 → A5).
+  open() {
+    tone(587.33, 0, 0.28, { gain: 0.045 });
+    tone(880, 0.08, 0.36, { gain: 0.035 });
+  },
+  // The same two notes falling.
+  close() {
+    tone(880, 0, 0.22, { gain: 0.035 });
+    tone(587.33, 0.07, 0.3, { gain: 0.04 });
+  },
+  // Sand swish with a faint tone under it.
+  switch() {
+    swish(0, 0.32, 2600, 650);
+    tone(659.25, 0.1, 0.18, { gain: 0.018 });
+  },
+  // Low, soft "thock" when the window docks to an edge.
+  snap() {
+    tone(210, 0, 0.11, { gain: 0.08, glideTo: 150 });
+  },
+  // Short, airy swishes for rolling the window up / down.
+  shade() {
+    swish(0, 0.18, 1800, 600, 0.035);
+  },
+  unshade() {
+    swish(0, 0.18, 600, 1800, 0.035);
+  },
+  // Tiny ticks.
+  lock() {
+    tone(1318.5, 0, 0.05, { gain: 0.022, type: 'triangle' });
+    tone(987.77, 0.05, 0.08, { gain: 0.022, type: 'triangle' });
+  },
+  unlock() {
+    tone(987.77, 0, 0.05, { gain: 0.022, type: 'triangle' });
+    tone(1318.5, 0.05, 0.08, { gain: 0.022, type: 'triangle' });
+  },
+};
+
+window.play = async (name) => {
+  if (ctx.state === 'suspended') await ctx.resume();
+  if (SOUNDS[name]) SOUNDS[name]();
+};
+</script>
+</body>
+</html>
